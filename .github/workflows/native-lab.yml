@@ -75,7 +75,7 @@ jobs:
           $dxc = Join-Path $env:RUNNER_TEMP 'dxc/bin/x64/dxc.exe'
           & $dxc -WX -T cs_6_5 -E CSMain -Fo out/F4InlineRT.dxil native/dxr/F4InlineRT.hlsl
           if ($LASTEXITCODE) { throw 'DXR shader compilation failed.' }
-          & out/dxr/Release/F4DxrSmoke.exe
+          & (Join-Path $PWD 'out/dxr/Release/F4DxrSmoke.exe')
           if ($LASTEXITCODE -ne 2) { throw 'DXR command-line usage check failed.' }
           $global:LASTEXITCODE = 0
       - name: Package native lab, not a graphics mod
