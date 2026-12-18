@@ -17,10 +17,17 @@ jobs:
     outputs:
       release_version: ${{ steps.package.outputs.release_version }}
     steps:
-      - name: Check out source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
+      - name: Fetch exact commit source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/exact-source.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" -o "$archive"
+          tar --extract --gzip --file "$archive" --strip-components=1 --no-same-owner --no-same-permissions -C "$GITHUB_WORKSPACE"
+          test -f tools/package.py
       - name: Run package and geometry tests
         run: |
           python3 -m unittest discover -s tests -v
