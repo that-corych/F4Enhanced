@@ -49,7 +49,7 @@ def build(root, dest, tag=None):
     if tag is not None and not BUILD_VERSION.fullmatch(tag):
         raise ValueError("invalid version tag (expected vMAJOR.MINOR.PATCH[-suffix])")
     notes = () if tag is None else (f"docs/releases/{tag}.md",)
-    optional = tuple(name for name in ("docs/ROADMAP.md", "docs/QA.md") if (root / name).exists())
+    optional = tuple(name for name in ("docs/ROADMAP.md", "docs/QA.md", "docs/CONTACT-AO.md", "docs/AO-ACCEPTANCE.md", "docs/DLSS-SPIKE.md") if (root / name).exists())
     blobs = {name: read_file(root, name) for name in REQUIRED + notes + optional}
     validate(blobs)
     if notes and len(blobs[notes[0]].strip()) < 80:

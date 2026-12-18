@@ -15,13 +15,18 @@ curl --fail --silent --show-error --location --retry 2 --max-time 60 \
  https://raw.githubusercontent.com/crosire/reshade-shaders/fd0022170615ce0d8162d219bff07232fa6dd84f/Shaders/ReShade.fxh -o includes/ReShade.fxh
 printf '%s\n' '6dabfbbaf968c3871905d2ea17f96572ff7b1cec01310b5d0e5252b66b30174f  includes/ReShade.fxh' | sha256sum --check
 shader="$root/reshade-shaders/Shaders/Fallout4ScreenReflections.fx"
+entries=(F__PostProcessVS F__F4SSR_Trace F__F4SSR_Composite F__F4AO_Trace F__F4AO_Composite F__F4GRADE_Composite)
 for w in 1920 2560 3840; do
  h=$((w * 9 / 16))
- ./reshadefx_cli_fixed --dxbc --shader-model 50 --width "$w" --height "$h" --all-entry-points \
-    -I "$stage/includes" -Fo "$stage/fo4-$w.cso" "$shader"
- for fn in F__F4SSR_Trace F__F4SSR_Composite F__PostProcessVS; do
-  test -s "$stage/fo4-$w.$fn.cso"
-  test "$(head -c 4 "$stage/fo4-$w.$fn.cso")" = DXBC
+ for reversed in 0 1; do
+  out="$stage/fo4-$w-reversed-$reversed"
+  ./reshadefx_cli_fixed --dxbc --shader-model 50 --width "$w" --height "$h" --all-entry-points \
+     -D "__RENDERER__=0xb000" -D "BUFFER_COLOR_SPACE=1" -D "RESHADE_DEPTH_INPUT_IS_REVERSED=$reversed" \
+     -I "$stage/includes" -Fo "$out.cso" "$shader"
+  for fn in "${entries[@]}"; do
+   test -s "$out.$fn.cso"
+   test "$(head -c 4 "$out.$fn.cso")" = DXBC
+  done
+  printf 'Verified %s Shader Model 5 DXBC stages at %sx%s, reversed depth %s\n' "${#entries[@]}" "$w" "$h" "$reversed"
  done
- printf 'Verified 3 Shader Model 5 DXBC stages at %sx%s\n' "$w" "$h"
 done

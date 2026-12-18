@@ -11,3 +11,5 @@
 A possible prior-art comparison for the native upscaling step is the independently maintained [F4R Upscaling](https://github.com/Tpiac/F4R_Upscaling). It is not bundled, and is not validated with this effect. Benchmarks must compare the same save, camera, time of day, resolution, and post-processing stack, using GPU frame times when available.
 
 Primary technical references: [Microsoft DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html), [NVIDIA Streamline DLSS](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS.md), and [NVIDIA Streamline Ray Reconstruction](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md).
+
+The first native DLSS integration step is documented in [DLSS-SPIKE.md](DLSS-SPIKE.md). This is a validation plan, not an enabled feature.

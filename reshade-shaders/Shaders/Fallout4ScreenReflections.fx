@@ -259,3 +259,202 @@ technique Fallout4ScreenReflections <
         PixelShader = F4SSR_Composite;
     }
 }
+
+// Short-range screen-space contact occlusion. Separate technique; SSR is unchanged.
+uniform float F4AO_Strength <
+    ui_type = "slider"; ui_label = "Contact AO | strength";
+    ui_min = 0.0; ui_max = 0.6; ui_step = 0.01;
+> = 0.27;
+uniform float F4AO_Radius <
+    ui_type = "slider"; ui_label = "Contact AO | radius at 1080p (px)";
+    ui_min = 5.0; ui_max = 40.0; ui_step = 1.0;
+> = 17.0;
+uniform float F4AO_Bias <
+    ui_type = "slider"; ui_label = "Contact AO | normal bias";
+    ui_min = 0.025; ui_max = 0.30; ui_step = 0.005;
+> = 0.08;
+uniform float F4AO_FarFade <
+    ui_type = "slider"; ui_label = "Contact AO | cutoff (linear depth)";
+    ui_min = 0.025; ui_max = 0.80; ui_step = 0.005;
+> = 0.18;
+uniform int F4AO_View <
+    ui_type = "combo"; ui_label = "Contact AO | diagnostic view";
+    ui_items = "Composite\0Occlusion mask\0";
+> = 0;
+
+texture2D F4AO_MaskTex
+{
+    Width = BUFFER_WIDTH / 2;
+    Height = BUFFER_HEIGHT / 2;
+    Format = RGBA8;
+};
+sampler2D F4AO_Mask
+{
+    Texture = F4AO_MaskTex;
+    MinFilter = POINT;
+    MagFilter = POINT;
+    MipFilter = POINT;
+};
+
+float F4AO_Sample(float2 h, float3 p, float3 n, float2 lens, float reach)
+{
+    if (!F4SSR_Inside(h)) return 0.0;
+    float sd = F4SSR_Depth(h);
+    if (!F4SSR_Valid(sd)) return 0.0;
+
+    float3 v = F4SSR_Unproject(h, sd, lens) - p;
+    float len2 = dot(v, v);
+    if (len2 <= 1e-14 || len2 >= reach * reach) return 0.0;
+    float invLen = rsqrt(len2);
+    float len = len2 * invLen;
+    float angular = saturate((dot(n, v) * invLen - F4AO_Bias) / max(0.001, 1.0 - F4AO_Bias));
+    // Reject very close depth noise and soften the limit on the contact reach.
+    float falloff = smoothstep(0.025, 0.14, len / reach)
+                  * (1.0 - smoothstep(0.35, 1.0, len / reach));
+    return angular * falloff;
+}
+
+float4 F4AO_Trace(float4 sv : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+    if ((F4AO_Strength <= 0.0 && F4AO_View == 0) || !F4SSR_Inside(uv)) return 0.0;
+    float d = F4SSR_Depth(uv);
+    if (!F4SSR_Valid(d) || d >= F4AO_FarFade) return 0.0;
+
+    float2 lens = F4SSR_Lens();
+    float3 n;
+    if (!F4SSR_Normal(uv, d, lens, n)) return 0.0;
+    float3 p = F4SSR_Unproject(uv, d, lens);
+    // Pixel isotropic UV offsets, scaled to the current framebuffer height.
+    float rad = max(3.0, F4AO_Radius * float(BUFFER_HEIGHT) / 1080.0);
+    float2 uvRadius = rad * BUFFER_PIXEL_SIZE;
+    float reach = max(0.000011, 2.0 * p.z * lens.y * uvRadius.y * 1.65);
+
+    const float2 dirs[8] = {
+        float2(1.0, 0.0), float2(0.70710678, 0.70710678),
+        float2(0.0, 1.0), float2(-0.70710678, 0.70710678),
+        float2(-1.0, 0.0), float2(-0.70710678, -0.70710678),
+        float2(0.0, -1.0), float2(0.70710678, -0.70710678)
+    };
+    float horizon = 0.0;
+    [unroll]
+    for (int i = 0; i < 8; ++i)
+    {
+        float2 stepUV = dirs[i] * uvRadius;
+        float a = F4AO_Sample(uv + stepUV * 0.40, p, n, lens, reach);
+        float b = F4AO_Sample(uv + stepUV * 0.80, p, n, lens, reach);
+        horizon += max(a, b);
+    }
+    float fade = 1.0 - smoothstep(F4AO_FarFade * 0.55, F4AO_FarFade, d);
+    fade *= F4SSR_Edge(uv);
+    return float4(saturate(horizon * (1.35 / 8.0) * fade), 0.0, 0.0, 0.0);
+}
+
+float4 F4AO_Composite(float4 sv : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+    float4 base = tex2D(ReShade::BackBuffer, uv);
+    if (F4AO_Strength <= 0.0 && F4AO_View == 0) return base;
+    float d = F4SSR_Depth(uv);
+    if (!F4SSR_Valid(d) || d >= F4AO_FarFade)
+        return F4AO_View == 1 ? float4(0.0, 0.0, 0.0, base.a) : base;
+
+    float2 rs = float2(BUFFER_WIDTH / 2, BUFFER_HEIGHT / 2);
+    float2 loc = uv * rs - 0.5;
+    float2 cell = floor(loc);
+    float2 w = frac(loc);
+    float occ = 0.0;
+    float weight = 0.0;
+    [unroll]
+    for (int y = 0; y < 2; ++y)
+    {
+        [unroll]
+        for (int x = 0; x < 2; ++x)
+        {
+            float2 tc = (cell + float2(x, y) + 0.5) / rs;
+            if (F4SSR_Inside(tc))
+            {
+                float sd = F4SSR_Depth(tc);
+                float closeDepth = 1.0 - smoothstep(0.0, max(0.00003, F4SSR_Z(d) * 0.012), abs(sd - d));
+                float a = (x == 0 ? 1.0 - w.x : w.x) * (y == 0 ? 1.0 - w.y : w.y);
+                a *= F4SSR_Valid(sd) ? closeDepth : 0.0;
+                occ += a * tex2Dlod(F4AO_Mask, float4(tc, 0.0, 0.0)).r;
+                weight += a;
+            }
+        }
+    }
+    occ /= max(weight, 0.55);
+    if (F4AO_View == 1) return float4(occ, occ, occ, base.a);
+    return float4(base.rgb * (1.0 - F4AO_Strength * occ), base.a);
+}
+
+technique Fallout4ContactAO <
+    ui_label = "Fallout 4 | Contact Ambient Occlusion";
+    ui_tooltip = "Short-range, depth-based ambient darkening. Screen-space approximation, not directional shadows or hardware RT.";
+>
+{
+    pass TraceContact
+    {
+        VertexShader = PostProcessVS;
+        PixelShader = F4AO_Trace;
+        RenderTarget = F4AO_MaskTex;
+    }
+    pass CompositeContact
+    {
+        VertexShader = PostProcessVS;
+        PixelShader = F4AO_Composite;
+    }
+}
+
+// Optional SDR grading pass. Separate technique; disabled in the default preset.
+// Keep this after depth-based techniques so their depth diagnostics stay readable
+// whenever the grading technique is separately toggled off.
+uniform float F4GRADE_Amount <
+    ui_type = "slider"; ui_label = "Color grade mix";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Wasteland Color (SDR)";
+> = 0.60;
+uniform float F4GRADE_Contrast <
+    ui_type = "slider"; ui_label = "Midtone contrast";
+    ui_min = -0.30; ui_max = 0.45; ui_step = 0.01;
+    ui_category = "Wasteland Color (SDR)";
+> = 0.20;
+uniform float F4GRADE_Saturation <
+    ui_type = "slider"; ui_label = "Color saturation";
+    ui_min = 0.60; ui_max = 1.30; ui_step = 0.01;
+    ui_category = "Wasteland Color (SDR)";
+> = 0.94;
+uniform float F4GRADE_Split <
+    ui_type = "slider"; ui_label = "Cool shadows / warm lights";
+    ui_min = 0.0; ui_max = 0.45; ui_step = 0.01;
+    ui_category = "Wasteland Color (SDR)";
+> = 0.12;
+
+float4 F4GRADE_Composite(float4 sv : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+    float4 base = tex2D(ReShade::BackBuffer, uv);
+    if (F4GRADE_Amount <= 0.0 || any(base.rgb < 0.0) || any(base.rgb > 1.0))
+        return base;
+
+    float y = dot(base.rgb, float3(0.2126, 0.7152, 0.0722));
+    float pivot = y - 0.5;
+    // Endpoint-preserving contrast curve; near-black and near-white are stable.
+    float curved = y + F4GRADE_Contrast * pivot * (4.0 * y * (1.0 - y));
+    float3 chroma = (base.rgb - y) * F4GRADE_Saturation;
+    float shadow = (1.0 - smoothstep(0.08, 0.48, y)) * smoothstep(0.008, 0.14, y);
+    float highlight = smoothstep(0.52, 0.86, y) * (1.0 - smoothstep(0.88, 1.0, y));
+    float3 tint = shadow * float3(-0.028, 0.004, 0.041)
+                + highlight * float3(0.038, 0.004, -0.045);
+    float3 outColor = saturate(curved + chroma + tint * F4GRADE_Split);
+    return float4(lerp(base.rgb, outColor, F4GRADE_Amount), base.a);
+}
+
+technique F4EnhancedWastelandColor <
+    ui_label = "Fallout 4 | Wasteland Color (SDR)";
+    ui_tooltip = "Optional midtone contrast and subtle cool/warm color grade. Affects the rendered HUD too; disable for HDR.";
+>
+{
+    pass Grade
+    {
+        VertexShader = PostProcessVS;
+        PixelShader = F4GRADE_Composite;
+    }
+}
