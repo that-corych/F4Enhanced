@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.cso
+*.asm
+/dist/
+/build/
