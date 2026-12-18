@@ -1,0 +1,152 @@
+name: Native lab
+on:
+  pull_request:
+    paths: ['native/**', '.github/workflows/native-lab.yml']
+  push:
+    branches: ['main']
+    paths: ['native/**', '.github/workflows/native-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Fetch exact commit source
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 --max-time 60 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" -o "$RUNNER_TEMP/src.tgz"
+          tar -xzf "$RUNNER_TEMP/src.tgz" --strip-components=1 --no-same-owner --no-same-permissions
+      - name: Check DLSS contract and analytic DXR witness
+        run: |
+          set -euo pipefail
+          (cd native/dlss && python3 -m unittest discover -s tests -v && python3 validate_trace.py synthetic.jsonl --require-probes)
+          python3 native/dxr/witness_reference.py
+          if test -d native/pbr; then
+            python3 -m venv "$RUNNER_TEMP/pbr"
+            "$RUNNER_TEMP/pbr/bin/pip" install 'Pillow==13.0.0'
+            (cd native/pbr && "$RUNNER_TEMP/pbr/bin/python" -m unittest discover -s tests -v)
+          fi
+  windows-build:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - name: Fetch exact commit source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/tarball/$env:GITHUB_SHA"
+          $archive = Join-Path $env:RUNNER_TEMP 'f4-source.tgz'
+          Invoke-WebRequest -Uri $url -OutFile $archive -TimeoutSec 60
+          tar.exe -xzf $archive --strip-components=1
+          if ($LASTEXITCODE) { throw 'Source extraction failed.' }
+      - name: Fetch pinned Microsoft DXC and ReShade headers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = Join-Path $env:RUNNER_TEMP 'reshade-include-tree'
+          New-Item -ItemType Directory -Force $sdk | Out-Null
+          $sdkTar = Join-Path $env:RUNNER_TEMP 'reshade-sdk.tgz'
+          Invoke-WebRequest -Uri 'https://codeload.github.com/crosire/reshade/tar.gz/7d13ead8f630d045b9e7e2ac2ce18b2e7e5b25c3' -OutFile $sdkTar -TimeoutSec 120
+          tar.exe -xzf $sdkTar -C $sdk --strip-components=1
+          if ($LASTEXITCODE -or !(Test-Path "$sdk/include/reshade.hpp")) { throw 'Missing ReShade SDK.' }
+          $dxcZip = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+          $dxcDir = Join-Path $env:RUNNER_TEMP 'dxc'
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip' -OutFile $dxcZip -TimeoutSec 120
+          if ((Get-FileHash $dxcZip -Algorithm SHA256).Hash -ne '9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4') { throw 'DXC checksum mismatch.' }
+          Expand-Archive -LiteralPath $dxcZip -DestinationPath $dxcDir
+      - name: Build native Windows x64 targets and compile RayQuery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S native/dxr -B out/dxr -A x64
+          if ($LASTEXITCODE) { throw 'DXR configure failed.' }
+          cmake --build out/dxr --config Release --parallel 2
+          if ($LASTEXITCODE) { throw 'DXR build failed.' }
+          $sdk = Join-Path $env:RUNNER_TEMP 'reshade-include-tree/include'
+          cmake -S native/capture -B out/capture -A x64 "-DRESHADE_INCLUDE_DIR=$sdk"
+          if ($LASTEXITCODE) { throw 'Capture configure failed.' }
+          cmake --build out/capture --config Release --parallel 2
+          if ($LASTEXITCODE) { throw 'Capture build failed.' }
+          $dxc = Join-Path $env:RUNNER_TEMP 'dxc/bin/x64/dxc.exe'
+          & $dxc -WX -T cs_6_5 -E CSMain -Fo out/F4InlineRT.dxil native/dxr/F4InlineRT.hlsl
+          if ($LASTEXITCODE) { throw 'DXR shader compilation failed.' }
+          & out/dxr/Release/F4DxrSmoke.exe
+          if ($LASTEXITCODE -ne 2) { throw 'DXR command-line usage check failed.' }
+          $global:LASTEXITCODE = 0
+      - name: Package native lab, not a graphics mod
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content native/RELEASE_VERSION -Raw).Trim()
+          if ($version -notmatch '^native-v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$') { throw 'Invalid native version.' }
+          New-Item -ItemType Directory -Force payload, dist | Out-Null
+          Copy-Item out/dxr/Release/F4DxrSmoke.exe, out/capture/Release/F4EnhancedCapture.addon64, out/F4InlineRT.dxil -Destination payload
+          Copy-Item native/README.md -Destination payload
+          Copy-Item native/dxr/DXR-BINDINGS.md -Destination payload
+          Copy-Item native/dlss, native/docs -Recurse -Destination payload
+          New-Item -ItemType Directory -Force payload/capture | Out-Null
+          Copy-Item native/capture/summarize_bindings.py -Destination payload/capture
+          if (Test-Path native/pbr) { Copy-Item native/pbr -Recurse -Destination payload }
+          Copy-Item LICENSE -Destination payload
+          $name = "F4Enhanced-$version-Windows-x64.zip"
+          Compress-Archive -Path 'payload/*' -DestinationPath "dist/$name"
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding ascii "dist/$name.sha256"
+          Copy-Item "native/docs/$version.md" -Destination dist/RELEASE-NOTES.md
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Upload compiled Windows lab
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-lab
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: [contracts, windows-build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: native-release-${{ needs.windows-build.outputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-lab
+          path: dist
+      - name: Verify and publish only a new native lab version
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.windows-build.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^native-v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+          zip="F4Enhanced-$VERSION-Windows-x64.zip"
+          sha256sum --check --strict "$zip.sha256"
+          if gh release view "$VERSION" --json tagName > /dev/null 2>&1; then
+            echo "Native lab release already exists; not overwriting it."
+            exit 0
+          fi
+          status="$(curl -sS --max-time 15 -o tag.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GH_REPO/git/ref/tags/$VERSION")"
+          if [[ "$status" == 200 ]]; then
+            [[ "$(jq -r .object.sha tag.json)" == "$GITHUB_SHA" ]]
+            version_args=(--verify-tag)
+          elif [[ "$status" == 404 ]]; then
+            version_args=(--target "$GITHUB_SHA")
+          else
+            echo "Could not verify tag state; stopping."
+            exit 1
+          fi
+          gh release create --prerelease --latest=false "${version_args[@]}" \
+            --title "F4Enhanced Native Lab $VERSION" --notes-file RELEASE-NOTES.md \
+            "$VERSION" "$zip" "$zip.sha256"

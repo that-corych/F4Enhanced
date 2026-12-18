@@ -1,0 +1,22 @@
+{
+  "materials": {
+    "Architecture/steelbeam": {
+      "metallic": 0.9,
+      "smoothness_channel": "G",
+      "specular_channel": "R"
+    },
+    "DLC03/Ships/deck": {
+      "roughness": 0.58,
+      "metallic_mask": {
+        "path": "DLC03/Ships/deck_metal_mask.png",
+        "channel": "R"
+      }
+    },
+    "Custom/asphalt": {
+      "smoothness_channel": null,
+      "specular_channel": null,
+      "roughness": 0.72,
+      "metallic": 0
+    }
+  }
+}
